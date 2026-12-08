@@ -91,7 +91,7 @@ export const FloatingHistoryHud: React.FC<FloatingHistoryHudProps> = ({
       />
       <div
         ref={dialogRef}
-        className="relative z-10 w-full max-w-[760px] animate-scale-in"
+        className="relative z-10 w-full max-w-[860px] flex justify-center animate-scale-in"
         onClick={(e) => e.stopPropagation()}
       >
         <FloatingHUDView onClose={onClose} isEmbedded={false} autoFocusSearch />
