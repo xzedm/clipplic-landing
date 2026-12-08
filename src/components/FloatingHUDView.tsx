@@ -1,874 +1,792 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+// Web replica of Clipplic's floating HUD, kept in step with the macOS app
+// (clipplic/FloatingHUDView.swift, v1.5): compact list by default, expandable
+// side-by-side preview, icon filter chips, Pinned / Recent sections, ⌘1–9 hints.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
-  X,
-  Eye,
-  Pin,
-  Trash2,
-  CornerDownLeft,
-  Settings,
-  Folder,
+  CircleX,
+  Maximize2,
+  Minimize2,
+  Ellipsis,
+  LayoutGrid,
   Image as ImageIcon,
+  Folder,
   FileText,
   Link2,
   Code2,
-  ExternalLink,
-  Check
+  Type,
+  Star,
+  Pin,
+  ClipboardPaste,
+  Check,
+  Clipboard
 } from 'lucide-react';
 import { AppIcon, type SourceApp } from './AppIcons';
+import { GithubIcon } from './icons';
 
-export type ItemContentType = 'text' | 'url' | 'code' | 'image' | 'file';
+export type ItemContentType = 'text' | 'url' | 'code' | 'rtf' | 'image' | 'file';
 
-export interface HUDItem {
+interface HUDItem {
   id: string;
-  contentType: ItemContentType;
-  previewTitle: string;
-  secondaryPreview?: string;
-  sourceAppName: string;
-  sourceAppIcon: SourceApp;
-  createdAt: string;
-  isPinned: boolean;
-  textContent?: string;
-  imageSrc?: string;
-  imageWidth?: number;
-  imageHeight?: number;
-  imageByteSize?: number;
-  filePaths?: string[];
-  characterCount?: number;
-  lineCount?: number;
+  type: ItemContentType;
+  app: SourceApp;
+  appName: string;
+  /** minutes before "now" the clip was copied */
+  ageMinutes: number;
+  isPinned?: boolean;
+  isSnippet?: boolean;
+  text?: string;
+  /** links: page title and favicon, as the app fetches them */
+  linkTitle?: string;
+  image?: { src: string; width: number; height: number; bytes: number };
+  file?: { path: string; kind: 'pdf' | 'movie' };
 }
 
-// Sample items matching the exact workflows captured by Clipplic on macOS
-export const DEFAULT_HUD_ITEMS: HUDItem[] = [
+const ACCENT = '#007AFF';
+
+const HISTORY: HUDItem[] = [
+  { id: 'color', type: 'text', app: 'figma', appName: 'Figma', ageMinutes: 60 * 26, isPinned: true, text: '#0071E3' },
   {
-    id: '1',
-    contentType: 'image',
-    previewTitle: 'Screen Shot 2026-09-08 at 4.12.00 PM',
-    secondaryPreview: '1920 × 1080 px • 2.4 MB',
-    sourceAppName: 'CleanShot X',
-    sourceAppIcon: 'cleanshot',
-    createdAt: 'Today, 4:12 PM',
+    id: 'swift',
+    type: 'code',
+    app: 'xcode',
+    appName: 'Xcode',
+    ageMinutes: 60 * 3 + 12,
     isPinned: true,
-    imageSrc: '/clipplic-iOS-Default-1024x1024@1x.png',
-    imageWidth: 1920,
-    imageHeight: 1080,
-    imageByteSize: 2480120
-  },
-  {
-    id: '2',
-    contentType: 'code',
-    previewTitle: 'func restoreAndPaste(item: ClipboardItem)',
-    secondaryPreview: 'Swift • 12 lines',
-    sourceAppName: 'Xcode',
-    sourceAppIcon: 'xcode',
-    createdAt: 'Today, 3:58 PM',
-    isPinned: true,
-    textContent: `func restoreAndPaste(item: ClipboardItem, autoPaste: Bool = true) {
+    text: `func restoreAndPaste(item: ClipboardItem, autoPaste: Bool = true) {
     NSPasteboard.general.clearContents()
     writeItemToPasteboard(item)
-    if autoPaste {
-        simulateCommandV()
-    }
-}`,
-    characterCount: 178,
-    lineCount: 7
+    if autoPaste { simulateCommandV() }
+}`
   },
   {
-    id: '3',
-    contentType: 'url',
-    previewTitle: 'apple.com/macos/sonoma',
-    secondaryPreview: 'Safari • macOS Sonoma Overview',
-    sourceAppName: 'Safari',
-    sourceAppIcon: 'safari',
-    createdAt: 'Today, 2:40 PM',
-    isPinned: false,
-    textContent: 'https://www.apple.com/macos/sonoma'
+    id: 'link',
+    type: 'url',
+    app: 'safari',
+    appName: 'Safari',
+    ageMinutes: 1,
+    text: 'https://github.com/xzedm/clipplic',
+    linkTitle: 'xzedm/clipplic: A calm, private clipboard history for macOS'
   },
   {
-    id: '4',
-    contentType: 'text',
-    previewTitle: 'Design Tokens & Glassmorphism Spec',
-    secondaryPreview: '48 chars • 3 lines',
-    sourceAppName: 'Figma',
-    sourceAppIcon: 'figma',
-    createdAt: 'Yesterday, 6:15 PM',
-    isPinned: false,
-    textContent: `Primary Accent: #0071E3
-Font: Tanker Display / Inter Text
-Radius: 18px Continuous Squircle`,
-    characterCount: 88,
-    lineCount: 3
+    id: 'shot',
+    type: 'image',
+    app: 'cleanshot',
+    appName: 'CleanShot X',
+    ageMinutes: 4,
+    image: { src: '/bg-clipplic-poster.jpg', width: 1920, height: 1080, bytes: 2_480_120 }
+  },
+  { id: 'push', type: 'code', app: 'terminal', appName: 'Terminal', ageMinutes: 9, text: 'git push origin main' },
+  { id: 'flight', type: 'text', app: 'safari', appName: 'Safari', ageMinutes: 38, text: 'Flight QR7 lands 18:25, gate B14' },
+  {
+    id: 'invoice',
+    type: 'file',
+    app: 'finder',
+    appName: 'Finder',
+    ageMinutes: 60 * 2,
+    file: { path: '/Users/you/Documents/Invoice-0917.pdf', kind: 'pdf' }
   },
   {
-    id: '5',
-    contentType: 'file',
-    previewTitle: 'Clipplic-macOS-v1.4.dmg',
-    secondaryPreview: '/Users/clipplic/Downloads',
-    sourceAppName: 'Finder',
-    sourceAppIcon: 'finder',
-    createdAt: 'Yesterday, 1:20 PM',
-    isPinned: false,
-    filePaths: ['/Users/clipplic/Downloads/Clipplic-macOS-v1.4.dmg']
+    id: 'rtf',
+    type: 'rtf',
+    app: 'safari',
+    appName: 'Safari',
+    ageMinutes: 60 * 5,
+    text: 'Keep your history on your Mac.\nClipplic never sends clips anywhere — no account, no cloud, no tracking.'
   },
   {
-    id: '6',
-    contentType: 'code',
-    previewTitle: 'git commit -m "feat: native clipboard history"',
-    secondaryPreview: 'bash • 46 chars',
-    sourceAppName: 'Terminal',
-    sourceAppIcon: 'terminal',
-    createdAt: 'Sep 6, 11:30 AM',
-    isPinned: false,
-    textContent: 'git commit -m "feat: native clipboard history"',
-    characterCount: 46,
-    lineCount: 1
-  }
+    id: 'movie',
+    type: 'file',
+    app: 'finder',
+    appName: 'Finder',
+    ageMinutes: 60 * 50,
+    file: { path: '/Users/you/Movies/meadow-hero.mov', kind: 'movie' }
+  },
+  { id: 'todo', type: 'text', app: 'xcode', appName: 'Xcode', ageMinutes: 60 * 74, text: 'TODO: debounce search by 80 ms' }
 ];
 
-// Authentic Apple-Style Keycap Badge (exact recreation from UIComponents.swift)
-export const KeycapBadge: React.FC<{ text: string; isAccent?: boolean }> = ({ text, isAccent = false }) => (
+const SNIPPETS: HUDItem[] = [
+  { id: 's-sign', type: 'text', app: 'finder', appName: 'Snippet', ageMinutes: 0, isSnippet: true, text: 'Best,\nAlex — sent from my Mac' },
+  { id: 's-addr', type: 'text', app: 'finder', appName: 'Snippet', ageMinutes: 0, isSnippet: true, text: '1 Infinite Loop, Cupertino, CA 95014' }
+];
+
+// ---------------------------------------------------------------------------
+// Helpers mirroring ClipboardItem.swift / UIComponents.swift
+
+const HEX = /^#?([0-9a-f]{6})$/i;
+const parseColor = (text?: string) => {
+  const m = text?.trim().match(HEX);
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return { hex: `#${m[1].toUpperCase()}`, rgb: `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})` };
+};
+
+const fileName = (path: string) => path.split('/').pop() ?? path;
+const hostOf = (url?: string) => {
+  try {
+    return new URL(url ?? '').host.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+
+function previewTitle(item: HUDItem) {
+  switch (item.type) {
+    case 'image':
+      return `Image (${item.image!.width} × ${item.image!.height})`;
+    case 'file':
+      return fileName(item.file!.path);
+    case 'url': {
+      if (item.linkTitle) return item.linkTitle;
+      const u = new URL(item.text!);
+      return u.host + u.pathname;
+    }
+    default:
+      return (item.text ?? '').trim().split('\n')[0];
+  }
+}
+
+/** Compact age for rows: "now", "5m", "3h", "Yesterday", "4d" (RelativeTimeLabel). */
+function relativeAge(minutes: number) {
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  const now = new Date();
+  const then = new Date(now.getTime() - minutes * 60_000);
+  if (then.toDateString() === now.toDateString()) return `${Math.floor(minutes / 60)}h`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (then.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return `${Math.round(minutes / 1440)}d`;
+}
+
+const absoluteDate = (minutes: number) =>
+  new Date(Date.now() - minutes * 60_000).toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit'
+  });
+
+const formatBytes = (b: number) => `${(b / 1_000_000).toFixed(1)} MB`;
+
+/** Search with the app's tokens: `app:Safari`, `date:today` / `date:yesterday`, plus free text. */
+function matches(item: HUDItem, query: string) {
+  const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const free: string[] = [];
+  for (const w of words) {
+    if (w.startsWith('app:')) {
+      if (w.length > 4 && !item.appName.toLowerCase().startsWith(w.slice(4))) return false;
+    } else if (w.startsWith('date:')) {
+      const age = relativeAge(item.ageMinutes);
+      const isToday = age === 'now' || /^\d+[mh]$/.test(age);
+      if ('today'.startsWith(w.slice(5)) && w.length > 5 && !isToday) return false;
+      if ('yesterday'.startsWith(w.slice(5)) && w.length > 6 && age !== 'Yesterday') return false;
+    } else {
+      free.push(w);
+    }
+  }
+  if (free.length === 0) return true;
+  const hay = [previewTitle(item), item.text, item.appName, item.file?.path, hostOf(item.text)].join(' ').toLowerCase();
+  return hay.includes(free.join(' '));
+}
+
+// ---------------------------------------------------------------------------
+// Small pieces
+
+/** KeyHint: a quiet keycap for footer and row shortcut labels. */
+export const KeyHint: React.FC<{ k: string; className?: string }> = ({ k, className = '' }) => (
   <span
-    className={`inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-semibold font-mono rounded-[4px] shadow-2xs select-none border transition-all ${
-      isAccent
-        ? 'text-white bg-white/20 border-white/40 shadow-xs'
-        : 'text-slate-600 bg-white/80 border-slate-200/90 shadow-2xs'
-    }`}
+    className={`inline-flex items-center justify-center min-w-[18px] h-4 px-1 rounded-[4px] text-[10px] font-medium leading-none text-slate-500 bg-slate-900/[0.07] ring-[0.5px] ring-inset ring-slate-900/10 ${className}`}
   >
-    {text}
+    {k}
   </span>
 );
 
-// Native macOS App Icons
-export const NativeAppIcon: React.FC<{ icon: SourceApp; size?: number }> = ({ icon, size = 16 }) => (
-  <AppIcon app={icon} size={size} />
+const FILTERS: { label: string; type: ItemContentType | null; Icon: React.FC<{ className?: string }> }[] = [
+  { label: 'All', type: null, Icon: LayoutGrid },
+  { label: 'Images', type: 'image', Icon: ImageIcon },
+  { label: 'Files', type: 'file', Icon: Folder },
+  { label: 'Text', type: 'text', Icon: FileText },
+  { label: 'Links', type: 'url', Icon: Link2 },
+  { label: 'Code', type: 'code', Icon: Code2 },
+  { label: 'Rich text', type: 'rtf', Icon: Type }
+];
+
+/** Filter chip: the selected one shows its name, the rest only an icon (name on hover). */
+const Chip: React.FC<{
+  label: string;
+  Icon: React.FC<{ className?: string }>;
+  selected: boolean;
+  onClick: () => void;
+}> = ({ label, Icon, selected, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    title={label}
+    aria-label={label}
+    aria-pressed={selected}
+    className={`shrink-0 h-7 inline-flex items-center justify-center gap-1.5 rounded-[7px] text-[11.5px] font-medium border-[0.75px] transition-all duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#007AFF] ${
+      selected
+        ? 'px-[9px] text-[#007AFF] bg-[#007AFF]/[0.14] border-[#007AFF]/30'
+        : 'w-8 text-slate-900/80 bg-slate-900/[0.04] border-slate-900/[0.08] hover:bg-slate-900/[0.07]'
+    }`}
+  >
+    <Icon className="w-3.5 h-3.5" />
+    {selected && <span>{label}</span>}
+  </button>
 );
+
+const FileIcon: React.FC<{ kind: 'pdf' | 'movie'; size: number }> = ({ kind, size }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden="true">
+    <path d="M6 2.5h11l6 6v16a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 5 24.5v-21A1 1 0 0 1 6 2.5Z" fill="#fff" stroke="#CBD2DC" />
+    <path d="M17 2.5v5a1 1 0 0 0 1 1h5" fill="#EEF1F5" stroke="#CBD2DC" />
+    <rect x="7.5" y="15" width="13" height="6" rx="1.5" fill={kind === 'pdf' ? '#E5484D' : '#6E56CF'} />
+    <text x="14" y="19.6" textAnchor="middle" fontSize="4.6" fontWeight="700" fill="#fff" fontFamily="-apple-system, sans-serif">
+      {kind === 'pdf' ? 'PDF' : 'MOV'}
+    </text>
+  </svg>
+);
+
+const LeadingVisual: React.FC<{ item: HUDItem }> = ({ item }) => {
+  const color = parseColor(item.text);
+  if (item.isSnippet) return <Star className="w-[17px] h-[17px]" style={{ color: ACCENT }} />;
+  if (color)
+    return <span className="w-7 h-7 rounded-[7px] ring-1 ring-inset ring-black/10" style={{ background: color.hex }} />;
+  if (item.type === 'url')
+    return (
+      <span className="w-[22px] h-[22px] rounded-[5px] bg-slate-950 text-white flex items-center justify-center">
+        <GithubIcon className="w-3.5 h-3.5" />
+      </span>
+    );
+  if (item.type === 'image')
+    return (
+      <img
+        src={item.image!.src}
+        alt=""
+        className="w-9 h-9 rounded-md object-cover ring-[0.5px] ring-inset ring-slate-900/10"
+      />
+    );
+  if (item.type === 'file') return <FileIcon kind={item.file!.kind} size={28} />;
+  const Icon = item.type === 'code' ? Code2 : item.type === 'rtf' ? Type : FileText;
+  return <Icon className="w-[17px] h-[17px] text-slate-500" />;
+};
+
+const Row: React.FC<{
+  item: HUDItem;
+  index: number;
+  selected: boolean;
+  onSelect: () => void;
+  onPaste: () => void;
+  onTogglePin: () => void;
+}> = ({ item, index, selected, onSelect, onPaste, onTogglePin }) => {
+  const host = item.type === 'url' && item.linkTitle ? hostOf(item.text) : null;
+  return (
+    <div
+      role="option"
+      aria-selected={selected}
+      onClick={onSelect}
+      onDoubleClick={onPaste}
+      data-row={item.id}
+      className={`group flex items-center gap-3 px-3 py-2.5 rounded-lg cursor-default transition-colors ${
+        selected ? 'bg-[#007AFF]/[0.12]' : 'hover:bg-slate-900/[0.04]'
+      }`}
+    >
+      <span className="w-9 h-9 shrink-0 flex items-center justify-center">
+        <LeadingVisual item={item} />
+      </span>
+
+      <span className="flex-1 min-w-0">
+        <span className="block text-[13px] font-medium text-slate-900 truncate">{previewTitle(item)}</span>
+        <span className="mt-1 flex items-center gap-[5px] text-[11px] text-slate-500 min-w-0">
+          {host && <span className="truncate shrink-0">{host} ·</span>}
+          {!item.isSnippet && <AppIcon app={item.app} size={14} />}
+          <span className="truncate">{item.isSnippet ? 'Snippet' : item.appName}</span>
+          {!item.isSnippet && <span className="shrink-0">· {relativeAge(item.ageMinutes)}</span>}
+        </span>
+      </span>
+
+      {!item.isSnippet && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onTogglePin();
+          }}
+          aria-label={item.isPinned ? 'Unpin' : 'Pin'}
+          title={item.isPinned ? 'Unpin (⌘P)' : 'Pin to top (⌘P)'}
+          className={`w-[26px] h-[26px] shrink-0 flex items-center justify-center rounded-md ${
+            item.isPinned || selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
+          <Pin
+            className={`w-[11px] h-[11px] transition-transform ${item.isPinned ? 'text-orange-500 fill-orange-500' : 'text-slate-400 rotate-45'}`}
+          />
+        </button>
+      )}
+
+      {index < 9 && (
+        <KeyHint k={`⌘${index + 1}`} className={selected ? 'opacity-100' : 'opacity-60 group-hover:opacity-100'} />
+      )}
+    </div>
+  );
+};
+
+const PreviewPane: React.FC<{ item: HUDItem }> = ({ item }) => {
+  const color = parseColor(item.text);
+  const mono = item.type === 'code';
+  return (
+    <div className="h-full flex flex-col gap-4 p-5 min-w-0">
+      <div className="flex items-center gap-2.5">
+        {item.isSnippet ? <Star className="w-5 h-5" style={{ color: ACCENT }} /> : <AppIcon app={item.app} size={20} />}
+        <span className="text-[12px] font-medium text-slate-900">{item.isSnippet ? 'Snippet' : item.appName}</span>
+        <span className="flex-1" />
+        {!item.isSnippet && <span className="text-[11px] text-slate-500">{absoluteDate(item.ageMinutes)}</span>}
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-auto">
+        {item.type === 'image' ? (
+          <div className="h-full flex flex-col gap-3">
+            <img src={item.image!.src} alt="" className="flex-1 min-h-0 w-full object-contain rounded-md" />
+            <div className="flex items-center gap-3 text-[11px] text-slate-500">
+              <span>
+                {item.image!.width} × {item.image!.height} px
+              </span>
+              <span>{formatBytes(item.image!.bytes)}</span>
+              <span className="flex-1" />
+              <span style={{ color: ACCENT }}>Open in Preview</span>
+            </div>
+          </div>
+        ) : item.type === 'file' ? (
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center gap-3">
+              <FileIcon kind={item.file!.kind} size={28} />
+              <div className="min-w-0">
+                <p className="text-[13px] font-medium text-slate-900">{fileName(item.file!.path)}</p>
+                <p className="text-[11px] text-slate-500 truncate">{item.file!.path}</p>
+              </div>
+            </div>
+            <span className="text-[12px]" style={{ color: ACCENT }}>
+              Reveal in Finder
+            </span>
+          </div>
+        ) : color ? (
+          <div className="flex flex-col gap-3.5">
+            <span className="w-[120px] h-[120px] rounded-[14px] ring-1 ring-inset ring-black/10" style={{ background: color.hex }} />
+            <div className="font-mono">
+              <p className="text-[15px] font-semibold text-slate-900">{color.hex}</p>
+              <p className="text-[12px] text-slate-500">{color.rgb}</p>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {item.type === 'url' && item.linkTitle && (
+              <p className="text-[15px] font-semibold text-slate-900">{item.linkTitle}</p>
+            )}
+            <p
+              className={`text-[14px] leading-[1.5] text-slate-800 whitespace-pre-wrap break-words select-text ${
+                mono ? 'font-mono text-[13px]' : ''
+              }`}
+            >
+              {item.text}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
 
 export interface FloatingHUDViewProps {
   isEmbedded?: boolean;
   onClose?: () => void;
   className?: string;
   autoFocusSearch?: boolean;
+  defaultExpanded?: boolean;
 }
 
 export const FloatingHUDView: React.FC<FloatingHUDViewProps> = ({
   isEmbedded = false,
   onClose,
   className = '',
-  autoFocusSearch = false
+  autoFocusSearch = false,
+  defaultExpanded = false
 }) => {
-  const [items, setItems] = useState<HUDItem[]>(DEFAULT_HUD_ITEMS);
-  const [selectedId, setSelectedId] = useState<string>('1');
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [activeFilter, setActiveFilter] = useState<ItemContentType | null>(null);
-  const [searchText, setSearchText] = useState<string>('');
-  const [isSearchFocused, setIsSearchFocused] = useState<boolean>(false);
-  const [isQuickLookOpen, setIsQuickLookOpen] = useState<boolean>(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [history, setHistory] = useState<HUDItem[]>(HISTORY);
+  const [showSnippets, setShowSnippets] = useState(false);
+  const [filter, setFilter] = useState<ItemContentType | null>(null);
+  const [query, setQuery] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [quickLook, setQuickLook] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
 
-  // Auto-focus search field on mount when modal opens
   useEffect(() => {
-    if (autoFocusSearch && searchInputRef.current) {
-      const timer = setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 50);
-      return () => clearTimeout(timer);
-    }
+    if (!autoFocusSearch) return;
+    const t = setTimeout(() => searchRef.current?.focus(), 50);
+    return () => clearTimeout(t);
   }, [autoFocusSearch]);
 
-  // Filter items based on selected tab and search text
-  const filteredItems = useMemo(() => {
-    return items.filter((item) => {
-      const matchesFilter = activeFilter === null || item.contentType === activeFilter;
-      const matchesSearch =
-        searchText.trim() === '' ||
-        item.previewTitle.toLowerCase().includes(searchText.toLowerCase().trim()) ||
-        item.sourceAppName.toLowerCase().includes(searchText.toLowerCase().trim()) ||
-        (item.textContent && item.textContent.toLowerCase().includes(searchText.toLowerCase().trim()));
-      return matchesFilter && matchesSearch;
-    });
-  }, [items, activeFilter, searchText]);
+  // Pinned first, then recent — like the app's Pinned / Recent sections
+  const items = useMemo(() => {
+    const source = showSnippets
+      ? SNIPPETS
+      : [...history.filter((i) => i.isPinned), ...history.filter((i) => !i.isPinned)];
+    return source.filter((i) => (showSnippets || filter === null || i.type === filter) && matches(i, query));
+  }, [history, showSnippets, filter, query]);
 
-  // Active selected item
-  const selectedItem = useMemo(() => {
-    return items.find((i) => i.id === selectedId) || filteredItems[0] || null;
-  }, [items, selectedId, filteredItems]);
+  // Selection falls back to the first visible match, so Enter never pastes a hidden clip
+  const selected = items.find((i) => i.id === selectedId) ?? items[0] ?? null;
+  const hasPinned = !showSnippets && items[0]?.isPinned === true;
 
-  // Counts for filter pills
-  const counts = useMemo(() => {
-    return {
-      all: items.length,
-      image: items.filter((i) => i.contentType === 'image').length,
-      file: items.filter((i) => i.contentType === 'file').length,
-      text: items.filter((i) => i.contentType === 'text').length,
-      url: items.filter((i) => i.contentType === 'url').length,
-      code: items.filter((i) => i.contentType === 'code').length,
-      pinned: items.filter((i) => i.isPinned).length
-    };
-  }, [items]);
-
-  // Paste / Copy Action
-  const handlePaste = useCallback((itemToPaste: HUDItem) => {
-    const text = itemToPaste.textContent || itemToPaste.previewTitle;
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).catch(() => {});
-    }
-    setToastMessage(`Pasted: "${itemToPaste.previewTitle.slice(0, 32)}"`);
-    setTimeout(() => setToastMessage(null), 2200);
-  }, []);
-
-  // Toggle Pin Action
-  const handleTogglePin = useCallback((itemToToggle: HUDItem) => {
-    setItems((prev) =>
-      prev.map((item) => (item.id === itemToToggle.id ? { ...item, isPinned: !item.isPinned } : item))
-    );
-  }, []);
-
-  // Delete Action
-  const handleDelete = useCallback((itemToDelete: HUDItem) => {
-    setItems((prev) => prev.filter((item) => item.id !== itemToDelete.id));
-    if (selectedId === itemToDelete.id) {
-      const remaining = items.filter((item) => item.id !== itemToDelete.id);
-      if (remaining[0]) setSelectedId(remaining[0].id);
-    }
-  }, [items, selectedId]);
-
-  // Clear Unpinned Action
-  const handleClearUnpinned = useCallback(() => {
-    setItems((prev) => prev.filter((item) => item.isPinned));
-    setToastMessage('Cleared unpinned items');
-    setTimeout(() => setToastMessage(null), 2000);
-  }, []);
-
-  // Keyboard navigation when focused or active
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Space toggles Quick Look if search is not actively being typed
-      if (e.code === 'Space' && document.activeElement !== searchInputRef.current) {
-        e.preventDefault();
-        setIsQuickLookOpen((prev) => !prev);
-      }
-      // Enter pastes selected item
-      if (e.key === 'Enter') {
-        if (selectedItem) {
-          e.preventDefault();
-          handlePaste(selectedItem);
-          if (isQuickLookOpen) setIsQuickLookOpen(false);
-        }
-      }
-      // Escape closes Quick Look or triggers onClose
+    if (!selected) return;
+    listRef.current?.querySelector(`[data-row="${selected.id}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [selected]);
+
+  const flash = useCallback((message: string) => {
+    window.clearTimeout(toastTimer.current);
+    setToast(message);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2200);
+  }, []);
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+
+  const paste = useCallback(
+    (item: HUDItem) => {
+      const text = item.text ?? previewTitle(item);
+      navigator.clipboard?.writeText(text).catch(() => {});
+      setQuickLook(false);
+      flash(`Pasted “${previewTitle(item).slice(0, 34)}”`);
+    },
+    [flash]
+  );
+
+  const togglePin = useCallback((item: HUDItem) => {
+    if (item.isSnippet) return;
+    setSelectedId(item.id);
+    setHistory((prev) => prev.map((i) => (i.id === item.id ? { ...i, isPinned: !i.isPinned } : i)));
+  }, []);
+
+  const remove = useCallback(
+    (item: HUDItem) => {
+      if (item.isSnippet) return;
+      const index = items.findIndex((i) => i.id === item.id);
+      const next = items[index + 1] ?? items[index - 1];
+      setHistory((prev) => prev.filter((i) => i.id !== item.id));
+      setSelectedId(next?.id ?? null);
+    },
+    [items]
+  );
+
+  const move = useCallback(
+    (delta: number) => {
+      if (!items.length) return;
+      const index = selected ? items.findIndex((i) => i.id === selected.id) : -1;
+      const next = items[Math.min(Math.max(index + delta, 0), items.length - 1)];
+      setSelectedId(next.id);
+    },
+    [items, selected]
+  );
+
+  // Keyboard map from the app's local key monitor
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const cmd = e.metaKey || e.ctrlKey;
+      const typing = document.activeElement === searchRef.current;
+
       if (e.key === 'Escape') {
-        if (isQuickLookOpen) {
-          e.preventDefault();
-          setIsQuickLookOpen(false);
-        } else if (onClose && !isEmbedded) {
-          e.preventDefault();
-          onClose();
-        }
-      }
-      // Arrow keys navigation
-      if (e.key === 'ArrowDown') {
+        if (menuOpen) setMenuOpen(false);
+        else if (quickLook) setQuickLook(false);
+        else if (onClose && !isEmbedded) onClose();
+        else return;
         e.preventDefault();
-        const currentIndex = filteredItems.findIndex((i) => i.id === selectedId);
-        if (currentIndex < filteredItems.length - 1) {
-          setSelectedId(filteredItems[currentIndex + 1].id);
-        }
+        return;
       }
-      if (e.key === 'ArrowUp') {
+      if (e.key === ' ' && (quickLook || !typing || query === '') && selected) {
         e.preventDefault();
-        const currentIndex = filteredItems.findIndex((i) => i.id === selectedId);
-        if (currentIndex > 0) {
-          setSelectedId(filteredItems[currentIndex - 1].id);
+        setQuickLook((q) => !q);
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        searchRef.current?.blur();
+        move(e.key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
+      if (e.key === 'Enter' && selected) {
+        e.preventDefault();
+        paste(selected);
+        return;
+      }
+      if (cmd && /^[1-9]$/.test(e.key)) {
+        const target = items[Number(e.key) - 1];
+        if (target) {
+          e.preventDefault();
+          paste(target);
         }
+        return;
+      }
+      if (cmd && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setQuickLook(false);
+        searchRef.current?.focus();
+        return;
+      }
+      if (cmd && e.key.toLowerCase() === 'p' && selected) {
+        e.preventDefault();
+        togglePin(selected);
+        return;
+      }
+      if (cmd && e.key === 'Backspace' && selected && !typing) {
+        e.preventDefault();
+        remove(selected);
       }
     };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [items, selected, quickLook, query, menuOpen, onClose, isEmbedded, move, paste, togglePin, remove]);
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [filteredItems, selectedId, selectedItem, isQuickLookOpen, handlePaste, onClose, isEmbedded]);
+  const resetSelection = () => {
+    setSelectedId(null);
+    setQuickLook(false);
+  };
+
+  const list = (
+    <div ref={listRef} role="listbox" aria-label="Clipboard history" className="h-full overflow-y-auto p-2 flex flex-col gap-0.5">
+      {items.map((item, index) => (
+        <React.Fragment key={item.id}>
+          {hasPinned && (index === 0 || items[index - 1].isPinned !== item.isPinned) && (
+            <p className={`px-3 pb-0.5 text-[10px] font-semibold uppercase text-slate-500 ${index === 0 ? 'pt-0.5' : 'pt-2.5'}`}>
+              {item.isPinned ? 'Pinned' : 'Recent'}
+            </p>
+          )}
+          <Row
+            item={item}
+            index={index}
+            selected={selected?.id === item.id}
+            onSelect={() => setSelectedId(item.id)}
+            onPaste={() => paste(item)}
+            onTogglePin={() => togglePin(item)}
+          />
+        </React.Fragment>
+      ))}
+    </div>
+  );
+
+  const empty = (
+    <div className="h-full flex flex-col items-center justify-center gap-2.5 text-center px-6">
+      <Search className="w-7 h-7 text-slate-400" strokeWidth={1.25} />
+      <p className="text-[14px] font-medium text-slate-900">{showSnippets ? 'No matching snippets' : 'No matching items'}</p>
+      <p className="text-[12px] text-slate-500">Try another search or choose All.</p>
+    </div>
+  );
 
   return (
     <div
-      className={`relative flex flex-col w-full max-w-[760px] ${
-        isEmbedded ? 'h-[370px] sm:h-[400px] md:h-[420px]' : 'h-[480px] sm:h-[500px]'
-      } bg-white/95 backdrop-blur-2xl rounded-2xl border border-white/80 shadow-[0_24px_50px_-12px_rgba(0,0,0,0.18),0_2px_4px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.06] overflow-hidden select-none text-slate-900 transition-all ${className}`}
+      className={`relative flex flex-col w-full h-[460px] max-h-[calc(100dvh-2rem)] rounded-2xl overflow-hidden select-none text-slate-900 bg-[#F6F7F9]/[0.86] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-slate-900/10 shadow-[0_24px_60px_-16px_rgba(15,30,60,0.35),0_2px_6px_rgba(15,30,60,0.06)] transition-[max-width] duration-300 ease-out ${className}`}
+      style={{ maxWidth: expanded ? 860 : 560, fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif' }}
     >
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-full bg-slate-950/90 backdrop-blur-md text-white text-xs font-medium flex items-center gap-1.5 shadow-xl animate-fade-in">
+      {toast && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-slate-950/90 text-white text-xs font-medium flex items-center gap-1.5 shadow-xl animate-fade-in whitespace-nowrap">
           <Check className="w-3.5 h-3.5 text-emerald-400" />
-          <span>{toastMessage}</span>
+          <span>{toast}</span>
         </div>
       )}
 
-      {/* ============================================================ */}
-      {/* 1. SEARCH HEADER & CONTROLS                                  */}
-      {/* ============================================================ */}
-      <div className="px-4 pt-3.5 pb-2 flex items-center gap-2.5">
-        {/* Search Input Bar */}
-        <div
-          className={`flex-1 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-100/80 border transition-all ${
-            isSearchFocused
-              ? 'border-[#0071E3] bg-white shadow-[0_0_0_2px_rgba(0,113,227,0.15)]'
-              : 'border-slate-200/70 hover:border-slate-300/80'
+      {/* Search header */}
+      <div className="flex items-center gap-3 px-4 pt-3 pb-2">
+        <Search className="w-4 h-4 text-slate-500 shrink-0" />
+        <input
+          ref={searchRef}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            resetSelection();
+          }}
+          placeholder={showSnippets ? 'Search snippets' : 'Search — try app:Safari or date:today'}
+          aria-label="Search clipboard history"
+          className="flex-1 min-w-0 bg-transparent text-[15px] text-slate-900 placeholder:text-slate-400 outline-hidden"
+          spellCheck={false}
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => {
+              setQuery('');
+              resetSelection();
+              searchRef.current?.focus();
+            }}
+            aria-label="Clear search"
+            className="w-7 h-8 flex items-center justify-center text-slate-400 hover:text-slate-600"
+          >
+            <CircleX className="w-4 h-4 fill-slate-400 text-white" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setQuickLook(false);
+            setExpanded((x) => !x);
+          }}
+          aria-label={expanded ? 'Collapse HUD' : 'Expand HUD with preview'}
+          title={expanded ? 'Switch to compact HUD' : 'Expand HUD with automatic preview'}
+          className={`hidden sm:flex w-8 h-8 shrink-0 items-center justify-center rounded-[7px] transition-colors ${
+            expanded ? 'text-[#007AFF] bg-slate-900/[0.08]' : 'text-slate-500 bg-slate-900/[0.04] hover:bg-slate-900/[0.07]'
           }`}
         >
-          <Search
-            className={`w-4 h-4 transition-colors ${
-              isSearchFocused ? 'text-[#0071E3]' : 'text-slate-400'
-            }`}
-          />
-          <input
-            ref={searchInputRef}
-            type="text"
-            placeholder="Search history, screenshots, files, links, code..."
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            onFocus={() => setIsSearchFocused(true)}
-            onBlur={() => setIsSearchFocused(false)}
-            className="w-full text-xs sm:text-[13px] text-slate-900 placeholder-slate-400 bg-transparent border-none outline-none font-normal"
-          />
-          {searchText && (
-            <button
-              onClick={() => setSearchText('')}
-              aria-label="Clear search query"
-              className="text-slate-400 hover:text-slate-600 p-1.5 rounded-full min-w-[28px] min-h-[28px] flex items-center justify-center"
+          {expanded ? <Minimize2 className="w-[13px] h-[13px]" /> : <Maximize2 className="w-[13px] h-[13px]" />}
+        </button>
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setMenuOpen((m) => !m)}
+            aria-label="More actions"
+            aria-expanded={menuOpen}
+            className="w-8 h-8 flex items-center justify-center text-slate-500 hover:text-slate-700"
+          >
+            <Ellipsis className="w-4 h-4" />
+          </button>
+          {menuOpen && (
+            <div
+              role="menu"
+              className="absolute right-0 top-9 z-40 w-56 py-1 rounded-lg bg-white/95 backdrop-blur-xl ring-1 ring-slate-900/10 shadow-xl text-[13px] text-slate-800"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
+              {[
+                selected && { label: quickLook ? 'Close Preview (Space)' : 'Preview (Space)', run: () => setQuickLook((q) => !q) },
+                selected && !selected.isSnippet && { label: selected.isPinned ? 'Unpin (⌘P)' : 'Pin (⌘P)', run: () => togglePin(selected) },
+                selected && !selected.isSnippet && { label: 'Delete (⌘⌫)', run: () => remove(selected), danger: true },
+                {
+                  label: 'Clear Unpinned History…',
+                  run: () => {
+                    setHistory((h) => h.filter((i) => i.isPinned));
+                    resetSelection();
+                  },
+                  danger: true
+                },
+                onClose && !isEmbedded && { label: 'Close (Esc)', run: onClose }
+              ]
+                .filter(Boolean)
+                .map((entry) => {
+                  const { label, run, danger } = entry as { label: string; run: () => void; danger?: boolean };
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        run();
+                      }}
+                      className={`w-full text-left px-3 py-1 hover:bg-[#007AFF] hover:text-white ${danger ? 'text-red-600' : ''}`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+            </div>
           )}
         </div>
-
-        {/* Quick Settings Icon Button */}
-        <button
-          title="Open Settings (⌘,)"
-          aria-label="Open Settings"
-          onClick={() => {
-            setToastMessage('Settings (⌘,)');
-            setTimeout(() => setToastMessage(null), 1500);
-          }}
-          className="w-9 h-9 sm:w-7 sm:h-7 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-lg bg-slate-100/90 hover:bg-slate-200/70 border border-slate-200/60 text-slate-600 transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#0071E3]"
-        >
-          <Settings className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Close Icon Button */}
-        <button
-          title="Close (Esc)"
-          aria-label="Close clipboard history"
-          onClick={() => {
-            if (onClose) onClose();
-            else {
-              setToastMessage('Clipplic minimized to menu bar');
-              setTimeout(() => setToastMessage(null), 1500);
-            }
-          }}
-          className="w-9 h-9 sm:w-7 sm:h-7 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-lg bg-slate-100/90 hover:bg-slate-200/70 border border-slate-200/60 text-slate-600 transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#0071E3]"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
       </div>
 
-      {/* ============================================================ */}
-      {/* 2. FILTER PILLS SECTION                                      */}
-      {/* ============================================================ */}
-      <div className="px-4 pb-2.5 flex items-center justify-between gap-1 overflow-x-auto text-[11px]">
-        <div className="flex items-center gap-1.5">
-          {/* All */}
-          <button
-            onClick={() => setActiveFilter(null)}
-            className={`px-3 py-1.5 sm:py-1 min-h-[32px] sm:min-h-0 rounded-full flex items-center gap-1 transition-all ${
-              activeFilter === null
-                ? 'bg-[#0071E3]/15 text-[#0071E3] font-semibold border border-[#0071E3]/30'
-                : 'bg-slate-100/90 text-slate-600 hover:bg-slate-200/80 border border-transparent'
-            }`}
-          >
-            <span>All</span>
-            <span className="text-[10px] opacity-75 font-mono">({counts.all})</span>
-          </button>
+      {/* Filter chips */}
+      <div className="flex items-center gap-1.5 px-4 pb-3 overflow-x-auto [scrollbar-width:none]">
+        {FILTERS.map((f) => (
+          <Chip
+            key={f.label}
+            label={f.label}
+            Icon={f.Icon}
+            selected={!showSnippets && filter === f.type}
+            onClick={() => {
+              setShowSnippets(false);
+              setFilter(f.type);
+              resetSelection();
+            }}
+          />
+        ))}
+        <span className="flex-1" />
+        <Chip
+          label="Snippets"
+          Icon={Star}
+          selected={showSnippets}
+          onClick={() => {
+            setShowSnippets(true);
+            setFilter(null);
+            resetSelection();
+          }}
+        />
+      </div>
 
-          {/* Images */}
-          <button
-            onClick={() => setActiveFilter(activeFilter === 'image' ? null : 'image')}
-            className={`px-3 py-1.5 sm:py-1 min-h-[32px] sm:min-h-0 rounded-full flex items-center gap-1 transition-all ${
-              activeFilter === 'image'
-                ? 'bg-[#0071E3]/15 text-[#0071E3] font-semibold border border-[#0071E3]/30'
-                : 'bg-slate-100/90 text-slate-600 hover:bg-slate-200/80 border border-transparent'
-            }`}
-          >
-            <ImageIcon className="w-3 h-3" />
-            <span>Images</span>
-            <span className="text-[10px] opacity-75 font-mono">({counts.image})</span>
-          </button>
+      <div className="h-px bg-slate-900/[0.07]" />
 
-          {/* Files */}
-          <button
-            onClick={() => setActiveFilter(activeFilter === 'file' ? null : 'file')}
-            className={`px-3 py-1.5 sm:py-1 min-h-[32px] sm:min-h-0 rounded-full flex items-center gap-1 transition-all ${
-              activeFilter === 'file'
-                ? 'bg-[#0071E3]/15 text-[#0071E3] font-semibold border border-[#0071E3]/30'
-                : 'bg-slate-100/90 text-slate-600 hover:bg-slate-200/80 border border-transparent'
-            }`}
-          >
-            <Folder className="w-3 h-3" />
-            <span>Files</span>
-            <span className="text-[10px] opacity-75 font-mono">({counts.file})</span>
-          </button>
-
-          {/* Text */}
-          <button
-            onClick={() => setActiveFilter(activeFilter === 'text' ? null : 'text')}
-            className={`px-3 py-1.5 sm:py-1 min-h-[32px] sm:min-h-0 rounded-full flex items-center gap-1 transition-all ${
-              activeFilter === 'text'
-                ? 'bg-[#0071E3]/15 text-[#0071E3] font-semibold border border-[#0071E3]/30'
-                : 'bg-slate-100/90 text-slate-600 hover:bg-slate-200/80 border border-transparent'
-            }`}
-          >
-            <FileText className="w-3 h-3" />
-            <span>Text</span>
-          </button>
-
-          {/* Links */}
-          <button
-            onClick={() => setActiveFilter(activeFilter === 'url' ? null : 'url')}
-            className={`px-3 py-1.5 sm:py-1 min-h-[32px] sm:min-h-0 rounded-full flex items-center gap-1 transition-all ${
-              activeFilter === 'url'
-                ? 'bg-[#0071E3]/15 text-[#0071E3] font-semibold border border-[#0071E3]/30'
-                : 'bg-slate-100/90 text-slate-600 hover:bg-slate-200/80 border border-transparent'
-            }`}
-          >
-            <Link2 className="w-3 h-3" />
-            <span>Links</span>
-          </button>
-
-          {/* Code */}
-          <button
-            onClick={() => setActiveFilter(activeFilter === 'code' ? null : 'code')}
-            className={`px-3 py-1.5 sm:py-1 min-h-[32px] sm:min-h-0 rounded-full flex items-center gap-1 transition-all ${
-              activeFilter === 'code'
-                ? 'bg-[#0071E3]/15 text-[#0071E3] font-semibold border border-[#0071E3]/30'
-                : 'bg-slate-100/90 text-slate-600 hover:bg-slate-200/80 border border-transparent'
-            }`}
-          >
-            <Code2 className="w-3 h-3" />
-            <span>Code</span>
-          </button>
-        </div>
-
-        {/* Pinned Indicator on the right */}
-        {counts.pinned > 0 && (
-          <div className="flex items-center gap-1 text-[11px] font-semibold text-orange-500 whitespace-nowrap pl-2">
-            <Pin className="w-3 h-3 fill-orange-500" />
-            <span>{counts.pinned} pinned</span>
+      {/* Body: compact list, Quick Look, or expanded list + preview */}
+      <div className="flex-1 min-h-0">
+        {quickLook && selected ? (
+          <PreviewPane item={selected} />
+        ) : items.length === 0 ? (
+          empty
+        ) : expanded && selected ? (
+          <div className="h-full flex">
+            <div className="w-[360px] shrink-0 border-r border-slate-900/[0.07]">{list}</div>
+            <div className="flex-1 min-w-0">
+              <PreviewPane item={selected} />
+            </div>
           </div>
+        ) : (
+          list
         )}
       </div>
 
-      <div className="h-px bg-slate-200/70 w-full" />
+      <div className="h-px bg-slate-900/[0.07]" />
 
-      {/* ============================================================ */}
-      {/* 3. MAIN DUAL-PANE CONTENT (LEFT LIST 45% + RIGHT PREVIEW 55%)*/}
-      {/* ============================================================ */}
-      <div className="flex-1 flex flex-col sm:flex-row overflow-hidden">
-        {/* Left Item List Pane */}
-        <div className="w-full sm:w-[325px] shrink-0 border-r border-slate-200/70 overflow-y-auto p-2 space-y-1">
-          {filteredItems.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-slate-400 py-12 text-xs">
-              <FileText className="w-8 h-8 opacity-40 mb-2" />
-              <span>No clipboard history found</span>
-            </div>
-          ) : (
-            filteredItems.map((item, index) => {
-              const isSelected = selectedId === item.id;
-              const isHovered = hoveredId === item.id;
-
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => setSelectedId(item.id)}
-                  onDoubleClick={() => handlePaste(item)}
-                  onMouseEnter={() => setHoveredId(item.id)}
-                  onMouseLeave={() => setHoveredId(null)}
-                  className={`group relative flex items-center gap-2.5 px-2.5 py-2 rounded-lg cursor-pointer transition-all ${
-                    isSelected
-                      ? 'bg-[#0071E3]/15 border border-[#0071E3]/40 text-slate-950'
-                      : isHovered
-                      ? 'bg-slate-100/80 border border-slate-200/60 text-slate-800'
-                      : 'border border-transparent hover:bg-slate-50 text-slate-700'
-                  }`}
-                >
-                  {/* Number Shortcut Badge (1..9) */}
-                  <span
-                    className={`w-3 text-[10px] font-mono font-bold shrink-0 text-center ${
-                      isSelected ? 'text-[#0071E3]' : 'text-slate-400 opacity-60'
-                    }`}
-                  >
-                    {index < 9 ? index + 1 : ''}
-                  </span>
-
-                  {/* Leading Visual Thumbnail */}
-                  <div className="shrink-0">
-                    {item.contentType === 'image' ? (
-                      <div className="w-9 h-7 rounded bg-slate-950/80 overflow-hidden border border-white/40 shadow-xs flex items-center justify-center">
-                        <img
-                          src={item.imageSrc}
-                          alt="Thumbnail"
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                    ) : item.contentType === 'file' ? (
-                      <div className="w-7 h-7 rounded-md bg-amber-50 border border-amber-200/80 flex items-center justify-center text-amber-600">
-                        <Folder className="w-3.5 h-3.5" />
-                      </div>
-                    ) : item.contentType === 'code' ? (
-                      <div className="w-7 h-7 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700">
-                        <Code2 className="w-3.5 h-3.5" />
-                      </div>
-                    ) : item.contentType === 'url' ? (
-                      <div className="w-7 h-7 rounded-md bg-blue-50 border border-blue-200 flex items-center justify-center text-[#0071E3]">
-                        <Link2 className="w-3.5 h-3.5" />
-                      </div>
-                    ) : (
-                      <div className="w-7 h-7 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700">
-                        <FileText className="w-3.5 h-3.5" />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Title & App Metadata */}
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium truncate leading-snug">
-                      {item.previewTitle}
-                    </p>
-                    <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
-                      <NativeAppIcon icon={item.sourceAppIcon} size={14} />
-                      <span className="truncate">{item.sourceAppName}</span>
-                      {item.secondaryPreview && (
-                        <>
-                          <span className="opacity-40">•</span>
-                          <span className="truncate opacity-80">{item.secondaryPreview}</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Hover Quick Actions or Pin Badge */}
-                  <div className="shrink-0 flex items-center gap-1">
-                    {isHovered ? (
-                      <div className="flex items-center gap-1 animate-fade-in">
-                        <button
-                          title="Preview (Space)"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedId(item.id);
-                            setIsQuickLookOpen(true);
-                          }}
-                          className="w-5 h-5 flex items-center justify-center rounded bg-slate-200/70 hover:bg-slate-300 text-slate-700 transition-colors"
-                        >
-                          <Eye className="w-3 h-3" />
-                        </button>
-                        <button
-                          title={item.isPinned ? 'Unpin' : 'Pin (⌘P)'}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleTogglePin(item);
-                          }}
-                          className={`w-5 h-5 flex items-center justify-center rounded transition-colors ${
-                            item.isPinned
-                              ? 'bg-orange-100 text-orange-600'
-                              : 'bg-slate-200/70 hover:bg-slate-300 text-slate-700'
-                          }`}
-                        >
-                          <Pin className="w-3 h-3" />
-                        </button>
-                        <button
-                          title="Delete (⌘⌫)"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDelete(item);
-                          }}
-                          className="w-5 h-5 flex items-center justify-center rounded bg-slate-200/70 hover:bg-rose-100 text-slate-700 hover:text-rose-600 transition-colors"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ) : item.isPinned ? (
-                      <Pin className="w-3 h-3 fill-orange-500 text-orange-500" />
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        {/* Right Detail Preview Pane */}
-        <div className="flex-1 flex flex-col p-3 overflow-hidden bg-slate-50/50">
-          {selectedItem ? (
-            <div className="flex-1 flex flex-col min-h-0">
-              {/* Header metadata bar */}
-              <div className="flex items-center justify-between pb-2 border-b border-slate-200/70">
-                <div className="flex items-center gap-2">
-                  <NativeAppIcon icon={selectedItem.sourceAppIcon} size={18} />
-                  <div>
-                    <h4 className="text-xs font-semibold text-slate-900">
-                      {selectedItem.sourceAppName}
-                    </h4>
-                    <span className="text-[10px] text-slate-500">{selectedItem.createdAt}</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[#0071E3]/15 text-[#0071E3] border border-[#0071E3]/25 uppercase tracking-wide">
-                    {selectedItem.contentType}
-                  </span>
-                  {selectedItem.isPinned && (
-                    <Pin className="w-3 h-3 fill-orange-500 text-orange-500" />
-                  )}
-                </div>
-              </div>
-
-              {/* Stage Body */}
-              <div className="flex-1 overflow-y-auto py-2.5 flex flex-col justify-center">
-                {selectedItem.contentType === 'image' && (
-                  <div className="flex flex-col items-center justify-center h-full gap-2">
-                    <div className="relative w-full max-h-[190px] rounded-lg bg-slate-950/80 border border-white/20 shadow-md overflow-hidden flex items-center justify-center p-2 group">
-                      <img
-                        src={selectedItem.imageSrc}
-                        alt="Preview"
-                        className="max-h-[170px] max-w-full object-contain rounded drop-shadow-md"
-                      />
-                      <button
-                        onClick={() => setIsQuickLookOpen(true)}
-                        className="absolute bottom-2 right-2 px-2 py-1 rounded-full bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/30 text-white text-[10px] font-medium flex items-center gap-1 shadow-md transition-all"
-                      >
-                        <Eye className="w-3 h-3" />
-                        <span>Space to Zoom</span>
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-2 text-[10px] text-slate-600 font-mono">
-                      <span className="px-2 py-0.5 rounded bg-slate-200/70 border border-slate-300/60">
-                        {selectedItem.imageWidth} × {selectedItem.imageHeight} px
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-slate-200/70 border border-slate-300/60">
-                        {(Number(selectedItem.imageByteSize) / (1024 * 1024)).toFixed(1)} MB
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {selectedItem.contentType === 'code' && (
-                  <div className="w-full h-full rounded-lg bg-slate-900 text-slate-100 p-3 font-mono text-xs overflow-auto border border-slate-800 shadow-inner flex flex-col justify-between">
-                    <pre className="whitespace-pre-wrap leading-relaxed text-slate-200">
-                      <code>{selectedItem.textContent}</code>
-                    </pre>
-                    <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-400">
-                      <span>{selectedItem.lineCount} lines</span>
-                      <span>{selectedItem.characterCount} characters</span>
-                    </div>
-                  </div>
-                )}
-
-                {selectedItem.contentType === 'url' && (
-                  <div className="w-full rounded-lg bg-white p-3.5 border border-slate-200/80 shadow-xs space-y-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-[#0071E3]">
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <a
-                        href={selectedItem.textContent}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="hover:underline truncate"
-                      >
-                        {selectedItem.textContent}
-                      </a>
-                    </div>
-                    <p className="text-[11px] text-slate-600">
-                      Click to open destination in Safari or press Return to paste URL directly into active input.
-                    </p>
-                  </div>
-                )}
-
-                {selectedItem.contentType === 'text' && (
-                  <div className="w-full h-full rounded-lg bg-white p-3.5 border border-slate-200/80 shadow-xs text-xs text-slate-800 whitespace-pre-wrap leading-relaxed overflow-auto font-sans">
-                    {selectedItem.textContent}
-                  </div>
-                )}
-
-                {selectedItem.contentType === 'file' && (
-                  <div className="w-full rounded-lg bg-white p-3 border border-slate-200/80 shadow-xs flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 shrink-0">
-                      <Folder className="w-5 h-5" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 truncate">
-                        {selectedItem.previewTitle}
-                      </p>
-                      <p className="text-[10px] text-slate-500 font-mono truncate">
-                        {selectedItem.filePaths?.[0]}
-                      </p>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Detail action footer */}
-              <div className="pt-2 border-t border-slate-200/70 flex items-center justify-between text-[10px] text-slate-500">
-                <span>
-                  {selectedItem.contentType === 'image'
-                    ? 'Screenshot / Image'
-                    : selectedItem.contentType === 'file'
-                    ? '1 file in clipboard'
-                    : `${selectedItem.characterCount || 0} chars`}
-                </span>
-                <button
-                  onClick={() => handlePaste(selectedItem)}
-                  className="px-2.5 py-1 rounded bg-[#0071E3]/15 hover:bg-[#0071E3]/25 text-[#0071E3] font-semibold transition-colors"
-                >
-                  Copy to Clipboard
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="h-full flex items-center justify-center text-slate-400 text-xs">
-              Select an item to view preview
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="h-px bg-slate-200/70 w-full" />
-
-      {/* ============================================================ */}
-      {/* 4. INTERACTIVE ACTION BUTTONS FOOTER BAR (EXACT CLOUD HUD)    */}
-      {/* ============================================================ */}
-      <div className="px-3.5 py-2 flex items-center gap-2 overflow-x-auto text-xs bg-slate-50/80">
-        {/* 1. Paste Button */}
-        <button
-          onClick={() => selectedItem && handlePaste(selectedItem)}
-          disabled={!selectedItem}
-          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#0071E3] hover:bg-[#0077ED] text-white font-semibold text-xs shadow-xs active:scale-[0.98] transition-all disabled:opacity-40"
-        >
-          <CornerDownLeft className="w-3 h-3 stroke-[2.5]" />
-          <span>Paste</span>
-          <KeycapBadge text="↵" isAccent />
-        </button>
-
-        {/* 2. Preview / Quick Look Button */}
-        <button
-          onClick={() => selectedItem && setIsQuickLookOpen(true)}
-          disabled={!selectedItem}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-200/70 hover:bg-slate-300/80 text-slate-800 font-medium text-xs border border-slate-300/50 transition-all disabled:opacity-40"
-        >
-          <Eye className="w-3 h-3 text-slate-600" />
-          <span>Preview</span>
-          <KeycapBadge text="Space" />
-        </button>
-
-        {/* 3. Pin / Unpin Button */}
-        <button
-          onClick={() => selectedItem && handleTogglePin(selectedItem)}
-          disabled={!selectedItem}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-200/70 hover:bg-slate-300/80 text-slate-800 font-medium text-xs border border-slate-300/50 transition-all disabled:opacity-40"
-        >
-          <Pin
-            className={`w-3 h-3 ${
-              selectedItem?.isPinned ? 'fill-orange-500 text-orange-500' : 'text-slate-600'
-            }`}
-          />
-          <span>{selectedItem?.isPinned ? 'Unpin' : 'Pin'}</span>
-          <KeycapBadge text="⌘P" />
-        </button>
-
-        {/* 4. Delete Button */}
-        <button
-          onClick={() => selectedItem && handleDelete(selectedItem)}
-          disabled={!selectedItem}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-200/70 hover:bg-rose-100 text-slate-800 hover:text-rose-700 font-medium text-xs border border-slate-300/50 transition-all disabled:opacity-40"
-        >
-          <Trash2 className="w-3 h-3 text-slate-600" />
-          <span>Delete</span>
-          <KeycapBadge text="⌘⌫" />
-        </button>
-
-        <div className="flex-1" />
-
-        {/* 5. Settings Button */}
-        <button
-          onClick={() => {
-            setToastMessage('Settings (⌘,)');
-            setTimeout(() => setToastMessage(null), 1500);
-          }}
-          className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-200/70 hover:bg-slate-300/80 text-slate-800 font-medium text-xs border border-slate-300/50 transition-all"
-        >
-          <Settings className="w-3 h-3 text-slate-600" />
-          <span>Settings</span>
-          <KeycapBadge text="⌘," />
-        </button>
-
-        {/* 6. Clear History Button */}
-        <button
-          title="Clear Unpinned History"
-          onClick={handleClearUnpinned}
-          className="w-6 h-6 flex items-center justify-center rounded-full bg-slate-200/70 hover:bg-rose-100 text-slate-600 hover:text-rose-600 transition-colors"
-        >
-          <Trash2 className="w-3 h-3" />
-        </button>
-      </div>
-
-      {/* ============================================================ */}
-      {/* 5. QUICK LOOK LIGHTBOX MODAL OVERLAY                         */}
-      {/* ============================================================ */}
-      {isQuickLookOpen && selectedItem && (
-        <div className="absolute inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex flex-col p-4 animate-fade-in text-white">
-          {/* Lightbox Header */}
-          <div className="flex items-center justify-between pb-3 border-b border-white/10">
-            <div className="flex items-center gap-2">
-              <NativeAppIcon icon={selectedItem.sourceAppIcon} size={18} />
-              <span className="text-sm font-semibold truncate">{selectedItem.previewTitle}</span>
-            </div>
-            <button
-              onClick={() => setIsQuickLookOpen(false)}
-              className="p-1 rounded-full text-white/70 hover:text-white bg-white/10 hover:bg-white/20 transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Lightbox Body */}
-          <div className="flex-1 flex items-center justify-center overflow-auto p-4">
-            {selectedItem.contentType === 'image' ? (
-              <img
-                src={selectedItem.imageSrc}
-                alt="Enlarged"
-                className="max-h-[300px] max-w-full object-contain rounded-xl shadow-2xl border border-white/20"
-              />
-            ) : selectedItem.contentType === 'code' ? (
-              <div className="w-full max-w-lg rounded-xl bg-slate-900/95 p-4 border border-white/10 font-mono text-xs text-slate-200 whitespace-pre-wrap">
-                {selectedItem.textContent}
-              </div>
-            ) : (
-              <div className="w-full max-w-lg rounded-xl bg-white/10 p-4 border border-white/10 text-sm whitespace-pre-wrap">
-                {selectedItem.textContent || selectedItem.previewTitle}
-              </div>
+      {/* Footer hints + Paste */}
+      <div className="flex items-center gap-3.5 px-4 py-2.5 text-[11px] text-slate-500">
+        {quickLook ? (
+          <span className="flex items-center gap-[5px]">
+            <KeyHint k="esc" /> Back
+          </span>
+        ) : (
+          <>
+            <span className="flex items-center gap-[5px]">
+              <KeyHint k="↵" /> Paste
+            </span>
+            {selected?.type === 'rtf' && (
+              <span className="hidden sm:flex items-center gap-[5px]">
+                <KeyHint k="⇧↵" /> Plain text
+              </span>
             )}
-          </div>
-
-          {/* Lightbox Footer */}
-          <div className="flex items-center justify-between pt-3 border-t border-white/10 text-xs text-white/60">
-            <span>Press Space or Esc to close · Enter to paste</span>
-            <button
-              onClick={() => {
-                setIsQuickLookOpen(false);
-                handlePaste(selectedItem);
-              }}
-              className="px-4 py-1.5 rounded-md bg-[#0071E3] hover:bg-[#0077ED] text-white font-semibold shadow-md transition-all"
-            >
-              Paste Now
-            </button>
-          </div>
-        </div>
-      )}
+            <span className="flex items-center gap-[5px]">
+              <KeyHint k="space" /> Preview
+            </span>
+            {!showSnippets && (
+              <span className="hidden sm:flex items-center gap-[5px]">
+                <KeyHint k="⌘P" /> {selected?.isPinned ? 'Unpin' : 'Pin'}
+              </span>
+            )}
+            {!showSnippets && items.length > 1 && (
+              <span className="hidden md:flex items-center gap-[5px]">
+                <KeyHint k="⌘-click" /> Stack
+              </span>
+            )}
+          </>
+        )}
+        <span className="flex-1" />
+        <button
+          type="button"
+          disabled={!selected}
+          onClick={() => selected && paste(selected)}
+          title="Paste selected item (Return)"
+          className="h-[26px] px-2.5 inline-flex items-center gap-1.5 rounded-md text-[12px] font-medium text-white bg-[#007AFF] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.35),0_0.5px_1.5px_rgba(0,0,0,0.25)] hover:bg-[#0A6FE6] disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#007AFF]/40"
+        >
+          {selected?.isSnippet ? <Clipboard className="w-3.5 h-3.5" /> : <ClipboardPaste className="w-3.5 h-3.5" />}
+          Paste
+        </button>
+      </div>
     </div>
   );
 };

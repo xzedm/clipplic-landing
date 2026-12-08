@@ -7,14 +7,25 @@ import { ClipRibbon } from './components/ClipRibbon';
 import { KeycapSection } from './components/KeycapSection';
 import { Receipt } from './components/ReceiptSection';
 import { Reveal } from './components/Reveal';
+import { DMG_URL, RELEASE_SIZE, RELEASE_VERSION } from './release';
+
+// Skip autoplaying video for people who asked for less motion or less data
+function shouldPlayMotion() {
+  if (typeof window === 'undefined') return false;
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true;
+  return !reduced && !saveData;
+}
 
 export function App() {
   const [isHudOpen, setIsHudOpen] = useState(false);
+  const [playMotion] = useState(shouldPlayMotion);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hudTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Ensure video autoplays smoothly across all browsers
   useEffect(() => {
+    if (!playMotion) return;
     const video = videoRef.current;
     if (video) {
       video.defaultMuted = true;
@@ -31,7 +42,7 @@ export function App() {
         });
       }
     }
-  }, []);
+  }, [playMotion]);
 
   // Global shortcut listener (⌘ + Shift + V / Ctrl + Shift + V)
   useEffect(() => {
@@ -55,18 +66,30 @@ export function App() {
       <section className="relative w-full h-screen h-[100dvh] min-h-[640px] flex flex-col justify-between items-center px-4 pt-4 sm:pt-6 pb-6 overflow-hidden">
         {/* Ambient Video Background Covering 100% of Screen 1 */}
         <div className="absolute inset-0 w-full h-full overflow-hidden pointer-events-none z-0 select-none">
-          <video
-            ref={videoRef}
-            autoPlay
-            loop
-            muted
-            playsInline
-            preload="auto"
-            poster="/bg-clipplic-poster.jpg"
-            className="w-full h-full min-w-full min-h-full object-cover"
-          >
-            <source src="/bg-clipplic.mp4" type="video/mp4" />
-          </video>
+          {playMotion ? (
+            <video
+              ref={videoRef}
+              autoPlay
+              loop
+              muted
+              playsInline
+              preload="auto"
+              poster="/bg-clipplic-poster.jpg"
+              className="w-full h-full min-w-full min-h-full object-cover"
+            >
+              <source src="/media/hero-720.mp4" type="video/mp4" media="(max-width: 768px)" />
+              <source src="/media/hero-1080.av1.mp4" type='video/mp4; codecs="av01.0.08M.08"' />
+              <source src="/media/hero-1080.mp4" type="video/mp4" />
+            </video>
+          ) : (
+            <img
+              src="/bg-clipplic-poster.jpg"
+              alt=""
+              className="w-full h-full object-cover"
+              width={1920}
+              height={1080}
+            />
+          )}
           {/* Subtle bottom gradient to blend the meadow horizon into #F8F9FB */}
           <div className="absolute bottom-0 inset-x-0 h-32 sm:h-40 bg-gradient-to-t from-[#F8F9FB] via-[#F8F9FB]/60 to-transparent pointer-events-none" />
         </div>
@@ -93,12 +116,11 @@ export function App() {
               href="https://github.com/xzedm/clipplic"
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Star Clipplic on GitHub, 1,200 stars"
+              aria-label="Clipplic on GitHub"
               className="inline-flex items-center gap-1.5 px-3.5 sm:px-3 py-2 sm:py-1.5 min-h-[44px] sm:min-h-0 rounded-xl text-xs font-medium text-slate-800 bg-white/85 backdrop-blur-md border border-slate-200/80 shadow-xs hover:bg-white active:scale-[0.98] transition-all focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#0071E3]"
             >
               <GithubIcon className="w-3.5 h-3.5 text-slate-800" />
               <span className="font-mono text-[11px]">GitHub</span>
-              <span className="sr-only">1.2 thousand stars</span>
             </a>
           </div>
         </header>
@@ -148,10 +170,9 @@ export function App() {
               followMouse={true}
               proximity={250}
               autoAnimate={false}
-              href="https://github.com/xzedm/clipplic/releases"
-              target="_blank"
+              href={DMG_URL}
               className="shadow-[0_8px_24px_rgba(0,113,227,0.38)]"
-              aria-label="Download Clipplic for macOS"
+              aria-label={`Download Clipplic ${RELEASE_VERSION} for macOS (${RELEASE_SIZE})`}
             >
               <AppleIcon className="w-4 h-4 mr-2" />
               <span>Download for macOS</span>
@@ -169,7 +190,7 @@ export function App() {
 
         {/* Hero footline — quiet facts pinned to the horizon */}
         <div className="relative z-10 w-full max-w-5xl mx-auto px-2 sm:px-4 flex items-end justify-between gap-4 text-[11px] font-mono text-slate-700 select-none animate-fade-in animation-delay-500">
-          <span>For macOS Sonoma &amp; Sequoia</span>
+          <span>v{RELEASE_VERSION} · {RELEASE_SIZE} · macOS Sonoma &amp; Sequoia</span>
           <span className="hidden sm:inline">Free · MIT · Runs on-device</span>
         </div>
       </section>
@@ -219,14 +240,22 @@ export function App() {
                   <span className="w-3 h-3 rounded-full bg-[#28C840]" />
                   <span className="flex-1 text-center text-[11px] text-slate-500 select-none -ml-14">Clipplic</span>
                 </div>
-                <img
-                  src="/clipplic-demo.gif?v=3"
-                  alt="Clipplic clipboard manager demo showing copy history, search, and instant paste"
-                  className="w-full block bg-white object-cover"
-                  width={774}
-                  height={448}
-                  loading="lazy"
-                />
+                <video
+                  aria-label="Clipplic clipboard manager demo showing copy history, search, and instant paste"
+                  className="w-full h-auto block bg-white object-cover"
+                  width={960}
+                  height={540}
+                  poster="/media/demo-poster.jpg"
+                  autoPlay={playMotion}
+                  controls={!playMotion}
+                  loop
+                  muted
+                  playsInline
+                  preload={playMotion ? 'auto' : 'none'}
+                >
+                  <source src="/media/demo.webm" type="video/webm" />
+                  <source src="/media/demo.mp4" type="video/mp4" />
+                </video>
               </figure>
             </Reveal>
           </div>
@@ -283,14 +312,15 @@ export function App() {
                   followMouse={true}
                   proximity={250}
                   autoAnimate={false}
-                  href="https://github.com/xzedm/clipplic/releases"
-                  target="_blank"
+                  href={DMG_URL}
                   className="shadow-[0_10px_28px_-8px_rgba(0,113,227,0.55)]"
-                  aria-label="Download Clipplic for macOS"
+                  aria-label={`Download Clipplic ${RELEASE_VERSION} for macOS (${RELEASE_SIZE})`}
                 >
                   <AppleIcon className="w-4 h-4 mr-2" />
                   <span>Download for macOS</span>
                 </SpecularButton>
+
+                <span className="font-mono text-[11px] text-slate-500">v{RELEASE_VERSION} · {RELEASE_SIZE}</span>
 
                 <a
                   href="https://github.com/xzedm/clipplic"
